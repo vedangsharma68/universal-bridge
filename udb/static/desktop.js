@@ -1,6 +1,7 @@
 "use strict";
 
 const pairRows = new Map();
+const peerRows = new Map();
 const fileRows = new Map();
 const statuses = {
   pending: "Awaiting approval", approved: "Approved · Waiting for sender",
@@ -31,6 +32,46 @@ function removeStale(rows, keys) {
       rows.delete(key);
     }
   }
+}
+
+function validPeer(peer) {
+  if (!peer || typeof peer.id !== "string" || !peer.id || typeof peer.name !== "string") return false;
+  if (typeof peer.address !== "string" || !Number.isInteger(peer.port) || peer.port < 1 || peer.port > 65535) return false;
+  const octets = peer.address.split(".");
+  return octets.length === 4 && octets.every(octet => {
+    const value = Number(octet);
+    return Number.isInteger(value) && value >= 0 && value <= 255 && String(value) === octet;
+  });
+}
+
+function showPeers(discovery) {
+  const active = discovery?.status === "active";
+  const peers = active && Array.isArray(discovery.peers) ? discovery.peers.filter(validPeer) : [];
+  removeStale(peerRows, new Set(peers.map(peer => peer.id)));
+  for (const peer of peers) {
+    let item = peerRows.get(peer.id);
+    if (!item) {
+      item = row("", "");
+      item.link = node("a", "button", "Connect");
+      item.link.target = "_blank";
+      item.link.rel = "noopener noreferrer";
+      item.actions.append(item.link);
+      byId("peers").append(item.element);
+      peerRows.set(peer.id, item);
+    }
+    const authority = peer.address + ":" + peer.port;
+    setText(item.heading, peer.name);
+    setText(item.meta, authority);
+    item.link.href = "http://" + authority + "/#nearby";
+    item.link.setAttribute("aria-label", "Connect to " + peer.name + " in a new tab");
+  }
+  let note = peers.length ? "Connect to a receiver to send it files." : "No receivers found on this network yet.";
+  if (!active) {
+    note = discovery?.status === "disabled"
+      ? "Discovery is turned off. Use the pairing link or QR code to connect."
+      : "Discovery is unavailable. Use the pairing link or QR code to connect.";
+  }
+  setText(byId("nearby-note"), note);
 }
 
 function showPairs(keys) {
@@ -100,10 +141,12 @@ async function refresh() {
     const qr = byId("qr");
     if (qr.getAttribute("src") !== state.qr) qr.src = state.qr;
     qr.hidden = false;
+    showPeers(state.discovery);
     showPairs(state.pairs);
     showFiles(state.files);
     connection("Listening", true);
   } catch {
+    showPeers(null);
     connection("Reconnecting…");
   } finally {
     refreshing = false;
