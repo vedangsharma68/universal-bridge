@@ -80,6 +80,8 @@ flowchart LR
 2. Safari sends filenames and sizes before sending file bytes. The desktop approves each file individually. After approval, the sender reads the file in chunks to calculate its SHA-256 digest, then uploads the original file with the digest.
 3. FastAPI streams bytes to temporary storage using server-generated names, so upload names cannot control destination paths or overwrite another transfer. The host checks the exact byte count and SHA-256 digest before offering a download and discards failed uploads. HTTP carries both the file and the digest in cleartext, which lets an attacker on the network modify both.
 
+The sender also opens a WebSocket for pairing and file status. If Wi-Fi drops, it reconnects and receives a fresh state snapshot. File uploads and downloads continue over streaming HTTP. The sender needs a new invitation if its session expires or the host restarts.
+
 ## Limits and storage
 
 - Select up to 20 files per offer, with a combined size of at most 1 GiB. A single file can be up to 1 GiB.

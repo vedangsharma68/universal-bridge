@@ -22,6 +22,9 @@ class Session:
     status: str = "pending"
     nearby: bool = False
 
+    def remaining(self) -> float:
+        return max(0.0, self.expires - time.monotonic())
+
 
 class Pairing:
     def __init__(self):

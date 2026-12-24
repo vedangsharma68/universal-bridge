@@ -14,7 +14,8 @@ dependencies = [
     "ifaddr>=0.2,<1",
     "pydantic>=2,<3",
     "qrcode>=8,<9",
-    "uvicorn>=0.30,<1",
+    "uvicorn>=0.35,<1",
+    "websockets>=13,<17",
     "zeroconf>=0.136,<1",
 ]
 

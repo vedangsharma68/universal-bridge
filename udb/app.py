@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TypeVar
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -16,6 +16,7 @@ from .discovery import Discovery
 from .network import connection_qr
 from .pairing import Pairing
 from .transfers import BatchOffer, Transfers
+from .updates import SenderUpdates
 
 STATIC = Path(__file__).parent / "static"
 Model = TypeVar("Model", bound=BaseModel)
@@ -61,6 +62,7 @@ def create_app(address: str, port: int, storage: str, *, discovery: Discovery | 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     pairing = Pairing()
     transfers = Transfers(storage)
+    updates = SenderUpdates(pairing, transfers)
     lan_host = f"{address}:{port}"
     desktop_authorities = {f"127.0.0.1:{port}"}
     host_authorities = desktop_authorities | {lan_host}
@@ -138,6 +140,23 @@ def create_app(address: str, port: int, storage: str, *, discovery: Discovery | 
         token, session = pairing.request_nearby(request.client.host)
         return {"token": token, "code": session.key[:6]}
 
+    @app.websocket("/api/updates")
+    async def sender_updates(socket: WebSocket):
+        host = socket.headers.get("host")
+        if host not in host_authorities or socket.headers.get("origin") != f"http://{host}":
+            await socket.close(code=1008)
+            return
+        await updates.serve(socket)
+
+    @app.post("/api/pair/nearby")
+    async def pair_nearby(request: Request):
+        if discovery is None or discovery_state()["status"] != "active":
+            raise HTTPException(503, "Nearby pairing is unavailable. Use the receiver’s QR code.")
+        if request.client is None or not discovery.allows_peer(request.client.host):
+            raise HTTPException(403, "Nearby pairing is only available on the receiver’s local network.")
+        token, session = pairing.request_nearby(request.client.host)
+        return {"token": token, "code": session.key[:6]}
+
     @app.get("/api/session")
     async def session_status(request: Request):
         return {"status": sender(request, approved=False).status}
@@ -146,13 +165,17 @@ def create_app(address: str, port: int, storage: str, *, discovery: Discovery | 
     async def decide_pair(key: str, request: Request):
         decision = await read_json(request, Decision)
         pairing.decide(key, decision.approved)
+        session = next(session for session in pairing.sessions.values() if session.key == key)
+        updates.changed(session.key)
         return Response(status_code=204)
 
     @app.post("/api/offers")
     async def offer(request: Request):
         session = sender(request)
         batch = await read_json(request, BatchOffer)
-        return transfers.offer(session.key, batch)
+        offered = transfers.offer(session.key, batch)
+        updates.changed(session.key)
+        return offered
 
     @app.get("/api/offers/{key}")
     async def offer_status(key: str, request: Request):
@@ -161,12 +184,18 @@ def create_app(address: str, port: int, storage: str, *, discovery: Discovery | 
     @app.post("/api/desktop/files/{key}")
     async def decide_file(key: str, request: Request):
         decision = await read_json(request, Decision)
+        file = transfers.get(key)
         transfers.decide(key, decision.approved)
+        updates.changed(file.sender)
         return Response(status_code=204)
 
     @app.put("/api/offers/{key}/content")
     async def upload(key: str, request: Request):
-        return await transfers.upload(transfers.get(key, sender(request).key), request)
+        session = sender(request)
+        file = transfers.get(key, session.key)
+        result = await transfers.upload(file, request)
+        updates.changed(session.key)
+        return result
 
     @app.get("/download/{key}")
     async def download(key: str):
