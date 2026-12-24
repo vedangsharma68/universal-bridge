@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Desktop receiver · Universal Device Bridge</title>
+  <link rel="stylesheet" href="/static/bridge.css">
+  <script defer src="/static/shared.js"></script>
+  <script defer src="/static/desktop.js"></script>
+</head>
+<body>
+<header class="topbar"><div class="wrap brand"><span class="mark" aria-hidden="true"></span>Universal Device Bridge</div></header>
+<main class="wrap">
+  <div class="page-title"><h1>Desktop receiver</h1><span class="connection" id="connection" role="status">Connecting</span></div>
+  <div class="dashboard">
+    <section class="card connect-card" aria-labelledby="connect-title">
+      <h2 id="connect-title">Connect a device</h2>
+      <p>On the same Wi-Fi, scan this code with your phone’s camera.</p>
+      <div class="qr-frame"><img id="qr" width="216" height="216" alt="Scan this pairing code to open the sender" hidden></div>
+      <label for="invite">Pairing link</label>
+      <div class="link-field"><input id="invite" type="text" readonly spellcheck="false"><button id="copy" class="secondary" disabled>Copy</button></div>
+      <p id="copy-note" class="note" role="status"></p>
+    </section>
+    <div class="stack">
+      <section class="card" id="requests" aria-labelledby="requests-title" hidden>
+        <h2 id="requests-title">Pairing requests</h2>
+        <p>Approve a device when its code matches the one shown here.</p>
+        <div id="pairs" class="rows"></div>
+      </section>
+      <section class="card inbox" aria-labelledby="inbox-title">
+        <h2 id="inbox-title">Incoming files</h2>
+        <p>Review each file before it transfers to this computer.</p>
+        <div class="empty" id="empty"><span aria-hidden="true" class="tray"></span><strong>No files yet</strong><span>File requests from paired devices appear here.</span></div>
+        <div id="files" class="rows"></div>
+      </section>
+      <p class="error" role="alert" id="action-error"></p>
+    </div>
+  </div>
+  <noscript>Enable JavaScript to pair a device and receive files.</noscript>
+</main>
+</body>
+</html>

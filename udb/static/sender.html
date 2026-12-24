@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Send files · Universal Device Bridge</title>
+  <link rel="stylesheet" href="/static/bridge.css">
+  <script defer src="/static/shared.js"></script>
+  <script defer src="/static/sha256.min.js"></script>
+  <script defer src="/static/sender.js"></script>
+</head>
+<body>
+<header class="topbar"><div class="wrap brand"><span class="mark" aria-hidden="true"></span>Universal Device Bridge</div></header>
+<main class="wrap sender">
+  <div class="page-title"><h1>Send files</h1><span class="connection" id="connection" role="status">Connecting</span></div>
+  <section class="card" id="pair-panel" aria-labelledby="pair-title">
+    <h2 id="pair-title">Pair with desktop</h2>
+    <p id="pair-note" role="status">Opening your pairing request…</p>
+    <div class="big-code" id="code" hidden></div>
+    <button id="retry-pair" hidden>Try again</button>
+  </section>
+  <section class="card" id="choose-panel" aria-labelledby="choose-title" hidden>
+    <h2 id="choose-title">Choose files</h2>
+    <p>Select up to 20 files per request, up to 1 GiB total. Keep this page open during transfer.</p>
+    <input type="file" id="picker" multiple hidden>
+    <button id="choose">Select files</button>
+    <ul id="selection" class="selection" aria-label="Selected files" hidden></ul>
+    <button id="offer" hidden>Request transfer</button>
+    <p class="error" role="alert" id="offer-error"></p>
+  </section>
+  <section class="card" id="transfer-panel" aria-labelledby="transfer-title" hidden>
+    <h2 id="transfer-title">Your transfers</h2>
+    <div class="rows" id="files"></div>
+  </section>
+  <noscript>Enable JavaScript to pair with a desktop and send files.</noscript>
+</main>
+</body>
+</html>
