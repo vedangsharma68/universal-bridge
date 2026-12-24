@@ -151,12 +151,19 @@ class Discovery:
 
     def _resolve(self, zc: Zeroconf, peer_id: str, *, refresh: bool = False) -> None:
         with self._lock:
-            previous = self._services.get(peer_id)
             if zc is not self._zc or peer_id == self.instance_id:
                 return
-            full = len(self._services) >= MAX_PEERS and all(s.peer for s in self._services.values())
-            if previous is None and (refresh or full):
-                return
+            previous = self._services.get(peer_id)
+            if previous is None:
+                if refresh:
+                    return
+                if len(self._services) >= MAX_PEERS:
+                    offline = next((key for key, s in self._services.items() if s.peer is None), None)
+                    if offline is None:
+                        return
+                    del self._services[offline]
+                previous = _Service(None, monotonic() + RETRY_WINDOW)
+                self._services[peer_id] = previous
         info = None
         try:
             info = zc.get_service_info(SERVICE_TYPE, f"{peer_id}.{SERVICE_TYPE}", timeout=1000)
@@ -169,23 +176,15 @@ class Discovery:
             if zc is not self._zc or self._services.get(peer_id) is not previous:
                 return
             if peer is None:
-                if info is None and (previous or len(self._services) < MAX_PEERS):
-                    if previous is None or previous.peer is not None:
-                        self._services[peer_id] = _Service(None, monotonic() + RETRY_WINDOW)
-                    elif monotonic() >= previous.retry_until:
-                        self._services.pop(peer_id)
-                else:
-                    self._services.pop(peer_id, None)
+                if info is not None or (previous.peer is None and monotonic() >= previous.retry_until):
+                    del self._services[peer_id]
+                elif previous.peer is not None:
+                    self._services[peer_id] = _Service(None, monotonic() + RETRY_WINDOW)
                 return
             for key, service in list(self._services.items()):
                 other = service.peer
                 if other and (other["address"], other["port"]) == (peer["address"], peer["port"]):
                     del self._services[key]
-            if previous is None and len(self._services) >= MAX_PEERS:
-                offline = next((key for key, s in self._services.items() if s.peer is None), None)
-                if offline is None:
-                    return
-                del self._services[offline]
             self._services[peer_id] = _Service(peer)
 
     def _read_peer(self, peer_id: str, info: ServiceInfo | None) -> dict | None:

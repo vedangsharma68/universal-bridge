@@ -79,7 +79,7 @@ def test_peer_updates_restart_duplicates_and_goodbye(bridge):
     zc = bridge._zc
     zc.answer = record()
     bridge.add_service(zc, TYPE, zc.answer.name)
-    zc.answer = record(name="Office PC".encode())
+    zc.answer = record(name=b"Office PC")
     bridge.update_service(zc, TYPE, zc.answer.name.upper())
     assert [peer["name"] for peer in bridge.snapshot()["peers"]] == ["Office PC"]
 
@@ -109,6 +109,19 @@ def test_offline_peer_can_return_with_same_id_and_eventually_expires(bridge, mon
     now += discovery.RETRY_WINDOW + 1
     bridge._resolve(zc, INSTANCE, refresh=True)
     assert not bridge._services
+
+
+def test_goodbye_during_resolution(bridge, monkeypatch):
+    zc = bridge._zc
+    answer = record()
+
+    def resolve(service_type, name, timeout):
+        bridge.remove_service(zc, service_type, name)
+        return answer
+
+    monkeypatch.setattr(zc, "get_service_info", resolve)
+    bridge.add_service(zc, TYPE, answer.name)
+    assert not bridge.snapshot()["peers"]
 
 
 @pytest.mark.parametrize("address", [
