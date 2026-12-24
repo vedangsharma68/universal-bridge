@@ -17,6 +17,9 @@ class Session:
     expires: float
     status: str = "pending"
 
+    def remaining(self) -> float:
+        return max(0.0, self.expires - time.monotonic())
+
 
 class Pairing:
     def __init__(self):

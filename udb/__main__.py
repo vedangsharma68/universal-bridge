@@ -26,6 +26,8 @@ def main() -> None:
             host="0.0.0.0",
             port=args.port,
             proxy_headers=False,
+            ws="websockets-sansio",
+            ws_max_size=1024,
         )
 
 

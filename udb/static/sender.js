@@ -7,6 +7,12 @@ window.addEventListener("hashchange", () => {
 });
 let token = "";
 let paired = false;
+let socket;
+let live = false;
+let reconnectTimer;
+let watchdog;
+let reconnectDelay = 500;
+let offersById = new Map();
 let uploading = false;
 let selected = [];
 const transfers = [];
@@ -32,7 +38,7 @@ async function redeem() {
     pairMessage("Compare this code with the desktop receiver, then approve the matching request there.", "Awaiting approval");
     byId("code").textContent = result.code.toUpperCase();
     byId("code").hidden = false;
-    poll();
+    connectUpdates();
   } catch (error) {
     const stale = error.status === 403;
     pairMessage(stale ? "This link has expired or was already used. Scan the current code on the desktop receiver." : error.message, "Unpaired");
@@ -44,6 +50,7 @@ byId("retry-pair").addEventListener("click", redeem);
 function endSession(message) {
   token = "";
   paired = false;
+  stopUpdates();
   pairMessage(message, "Unpaired");
   for (const item of transfers) {
     if (item.file) {
@@ -72,15 +79,15 @@ function addTransfer(file, offer) {
   item.progress.setAttribute("aria-label", "Progress for " + file.name);
   item.retry = button("Retry", () => {
     item.error = "";
-    item.status = "pending";
-    display(item, "Checking transfer…");
-    poll();
+    applyOffer(item, offersById.get(item.id));
+    sendNext();
   }, true);
   view.actions.append(item.retry);
   view.body.append(item.progress);
   byId("files").append(view.element);
   transfers.push(item);
   display(item, "Awaiting desktop approval");
+  applyOffer(item, offersById.get(item.id));
 }
 
 byId("choose").addEventListener("click", () => byId("picker").click());
@@ -107,7 +114,7 @@ byId("offer").addEventListener("click", async () => {
     byId("selection").replaceChildren();
     byId("selection").hidden = byId("offer").hidden = true;
     byId("transfer-panel").hidden = false;
-    poll();
+    sendNext();
   } catch (error) {
     byId("offer-error").textContent = error.message;
   } finally {
@@ -157,8 +164,10 @@ function putFile(item, file) {
 }
 
 async function sendNext() {
-  if (uploading || !paired) return;
-  const item = transfers.find(entry => entry.status === "approved" && !entry.error && entry.file);
+  if (uploading || !paired || !live) return;
+  const item = transfers.find(entry =>
+    ["approved", "failed"].includes(entry.status) && !entry.error && entry.file
+  );
   if (!item) return;
   uploading = true;
   item.status = "sending";
@@ -171,10 +180,11 @@ async function sendNext() {
     item.file = null;
     display(item, "Verified on desktop");
   } catch (error) {
-    if (token) {
+    if (token && item.file) {
       item.error = error.message;
-      item.status = "check";
-      display(item, item.error);
+      item.status = "interrupted";
+      applyOffer(item, offersById.get(item.id));
+      if (item.file) display(item, item.error);
     }
   } finally {
     uploading = false;
@@ -182,60 +192,110 @@ async function sendNext() {
   }
 }
 
-async function syncOffer(item) {
-  const offer = await api("/api/offers/" + encodeURIComponent(item.id), { token });
-  if (!token) return;
-  item.status = offer.status;
-  if (offer.status === "ready" || offer.status === "rejected") {
+function applyOffer(item, offer) {
+  if (!offer || !item.file) return;
+  if (offer.status === "ready") {
+    if (!item.digest || offer.sha256 !== item.digest) {
+      item.file = null;
+      item.status = "failed";
+      display(item, "Transfer could not be verified");
+      return;
+    }
     item.file = null;
-    item.error = "";
-    display(item, offer.status === "ready" ? "Verified on desktop" : "Declined on desktop");
-  } else if (offer.status === "failed" || offer.status === "approved") {
-    item.status = "approved";
-    display(item, item.error || "Approved · Queued");
-  } else if (offer.status === "uploading") {
-    display(item, "Receiving on desktop");
+    item.status = "ready";
+    display(item, "Verified on desktop");
+  } else if (offer.status === "rejected") {
+    item.file = null;
+    item.status = "rejected";
+    display(item, "Declined on desktop");
+  } else if (item.status !== "sending") {
+    item.status = offer.status;
+    const status = {
+      pending: "Awaiting desktop approval",
+      approved: "Approved · Queued",
+      uploading: "Receiving on desktop",
+      failed: "Ready to retry"
+    };
+    display(item, item.error || status[offer.status]);
   }
 }
 
-let polling = false;
-let pollTimer;
-async function poll() {
-  clearTimeout(pollTimer);
-  if (!token || polling) return;
-  polling = true;
-  let delay = 1200;
-  try {
-    const session = await api("/api/session", { token });
-    if (session.status === "rejected") {
+function stopUpdates() {
+  clearTimeout(reconnectTimer);
+  clearTimeout(watchdog);
+  const previous = socket;
+  socket = undefined;
+  live = false;
+  previous?.close();
+}
+
+function connectUpdates() {
+  if (!token || socket) return;
+  clearTimeout(reconnectTimer);
+  const url = new URL("/api/updates", location.href);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const current = new WebSocket(url);
+  socket = current;
+
+  function resetWatchdog() {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => {
+      if (socket !== current) return;
+      stopUpdates();
+      retryUpdates();
+    }, 40000);
+  }
+
+  resetWatchdog();
+  current.addEventListener("open", () => {
+    if (socket === current) current.send(token);
+  });
+  current.addEventListener("message", event => {
+    if (socket !== current) return;
+    resetWatchdog();
+    const update = JSON.parse(event.data);
+    if (update.type !== "state") return;
+    if (update.status === "rejected") {
       endSession("The desktop declined pairing. Scan its current QR code to try again.");
       return;
     }
-    if (session.status === "approved") {
-      paired = true;
-      byId("pair-panel").hidden = true;
-      byId("choose-panel").hidden = false;
-      const pending = transfers.filter(item => ["pending", "check", "uploading"].includes(item.status));
-      for (let offset = 0; offset < pending.length; offset += 4) {
-        await Promise.all(pending.slice(offset, offset + 4).map(syncOffer));
-      }
-      connection("Paired", true);
-      sendNext();
-    } else {
-      connection("Awaiting approval");
-    }
-  } catch (error) {
-    if (error.status === 401) {
+    reconnectDelay = 500;
+    live = true;
+    paired = update.status === "approved";
+    connection(paired ? "Paired" : "Awaiting approval", paired);
+    if (!paired) return;
+    byId("pair-panel").hidden = true;
+    byId("choose-panel").hidden = false;
+    offersById = new Map(update.files.map(offer => [offer.id, offer]));
+    transfers.forEach(item => applyOffer(item, offersById.get(item.id)));
+    sendNext();
+  });
+  current.addEventListener("close", event => {
+    if (socket !== current) return;
+    stopUpdates();
+    if (event.code === 4401 || event.code === 4403) {
       endSession("Your session has ended. Scan the current QR code on the desktop receiver.");
     } else {
-      connection("Reconnecting…");
-      delay = 2500;
+      retryUpdates();
     }
-  } finally {
-    polling = false;
-    if (token) pollTimer = setTimeout(poll, delay);
+  });
+}
+
+function retryUpdates() {
+  if (!token) return;
+  connection("Reconnecting…");
+  reconnectTimer = setTimeout(connectUpdates, reconnectDelay + Math.random() * 250);
+  reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+}
+
+function reconnectIfStale() {
+  if (!live) {
+    stopUpdates();
+    connectUpdates();
   }
 }
 
-window.addEventListener("pageshow", () => { if (token) poll(); });
+window.addEventListener("online", reconnectIfStale);
+window.addEventListener("pagehide", stopUpdates);
+window.addEventListener("pageshow", reconnectIfStale);
 redeem();

@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TypeVar
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .network import connection_qr
 from .pairing import Pairing
 from .transfers import BatchOffer, Transfers
+from .updates import SenderUpdates
 
 STATIC = Path(__file__).parent / "static"
 Model = TypeVar("Model", bound=BaseModel)
@@ -47,6 +48,7 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     pairing = Pairing()
     transfers = Transfers(storage)
+    updates = SenderUpdates(pairing, transfers)
     lan_host = f"{address}:{port}"
     desktop_authorities = {f"127.0.0.1:{port}"}
     host_authorities = desktop_authorities | {lan_host}
@@ -84,6 +86,7 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+            f"connect-src 'self' ws://{host}; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
         )
         return response
@@ -109,6 +112,14 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
         token, session = pairing.redeem(invite.token)
         return {"token": token, "code": session.key[:6]}
 
+    @app.websocket("/api/updates")
+    async def sender_updates(socket: WebSocket):
+        host = socket.headers.get("host")
+        if host not in host_authorities or socket.headers.get("origin") != f"http://{host}":
+            await socket.close(code=1008)
+            return
+        await updates.serve(socket)
+
     @app.get("/api/session")
     async def session_status(request: Request):
         return {"status": sender(request, approved=False).status}
@@ -117,13 +128,16 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
     async def decide_pair(key: str, request: Request):
         decision = await read_json(request, Decision)
         pairing.decide(key, decision.approved)
+        updates.changed(key)
         return Response(status_code=204)
 
     @app.post("/api/offers")
     async def offer(request: Request):
         session = sender(request)
         batch = await read_json(request, BatchOffer)
-        return transfers.offer(session.key, batch)
+        files = transfers.offer(session.key, batch)
+        updates.changed(session.key)
+        return files
 
     @app.get("/api/offers/{key}")
     async def offer_status(key: str, request: Request):
@@ -133,11 +147,16 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
     async def decide_file(key: str, request: Request):
         decision = await read_json(request, Decision)
         transfers.decide(key, decision.approved)
+        updates.changed(transfers.get(key).sender)
         return Response(status_code=204)
 
     @app.put("/api/offers/{key}/content")
     async def upload(key: str, request: Request):
-        return await transfers.upload(transfers.get(key, sender(request).key), request)
+        file = transfers.get(key, sender(request).key)
+        try:
+            return await transfers.upload(file, request)
+        finally:
+            updates.changed(file.sender)
 
     @app.get("/download/{key}")
     async def download(key: str):
