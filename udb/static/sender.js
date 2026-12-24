@@ -1,7 +1,8 @@
 "use strict";
 
 let invite = location.hash.slice(1);
-if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+const nearby = invite === "nearby";
+if (location.hash && !nearby) history.replaceState(null, "", location.pathname + location.search);
 window.addEventListener("hashchange", () => {
   if (location.hash) location.reload();
 });
@@ -19,14 +20,17 @@ function pairMessage(message, label) {
   byId("code").hidden = true;
 }
 
-async function redeem() {
-  if (!invite) {
+async function requestPair() {
+  if (!nearby && !invite) {
     pairMessage("Scan the QR code on the desktop receiver, or open its pairing link.", "Unpaired");
     return;
   }
   byId("retry-pair").hidden = true;
+  pairMessage("Requesting desktop approval…", "Connecting");
   try {
-    const result = await api("/api/pair", { method: "POST", body: { token: invite } });
+    const result = nearby
+      ? await api("/api/pair/nearby", { method: "POST" })
+      : await api("/api/pair", { method: "POST", body: { token: invite } });
     invite = "";
     token = result.token;
     pairMessage("Compare this code with the desktop receiver, then approve the matching request there.", "Awaiting approval");
@@ -34,19 +38,22 @@ async function redeem() {
     byId("code").hidden = false;
     poll();
   } catch (error) {
-    const stale = error.status === 403;
+    const stale = !nearby && error.status === 403;
     pairMessage(stale ? "This link has expired or was already used. Scan the current code on the desktop receiver." : error.message, "Unpaired");
     byId("retry-pair").hidden = stale;
   }
 }
-byId("retry-pair").addEventListener("click", redeem);
+byId("retry-pair").addEventListener("click", requestPair);
 
 function endSession(message) {
   token = "";
   paired = false;
-  pairMessage(message, "Unpaired");
+  const nextStep = nearby ? " Request pairing again to reconnect." : " Scan the current QR code on the desktop receiver.";
+  pairMessage(message + nextStep, "Unpaired");
+  byId("retry-pair").hidden = !nearby;
   for (const item of transfers) {
     if (item.file) {
+      item.status = "ended";
       item.file = null;
       display(item, "Session ended");
     }
@@ -97,19 +104,22 @@ byId("picker").addEventListener("change", () => {
 
 byId("offer").addEventListener("click", async () => {
   if (!paired || !selected.length) return;
+  const sessionToken = token;
+  const batch = selected;
   byId("offer").disabled = byId("choose").disabled = true;
   byId("offer-error").textContent = "";
   try {
-    const files = selected.map(file => ({ name: file.name, size: file.size }));
-    const offers = await api("/api/offers", { method: "POST", body: { files }, token });
-    offers.forEach((offer, index) => addTransfer(selected[index], offer));
+    const files = batch.map(file => ({ name: file.name, size: file.size }));
+    const offers = await api("/api/offers", { method: "POST", body: { files }, token: sessionToken });
+    if (token !== sessionToken) return;
+    offers.forEach((offer, index) => addTransfer(batch[index], offer));
     selected = [];
     byId("selection").replaceChildren();
     byId("selection").hidden = byId("offer").hidden = true;
     byId("transfer-panel").hidden = false;
     poll();
   } catch (error) {
-    byId("offer-error").textContent = error.message;
+    if (token === sessionToken) byId("offer-error").textContent = error.message;
   } finally {
     byId("offer").disabled = byId("choose").disabled = false;
   }
@@ -120,9 +130,10 @@ async function hashFile(item, file) {
   const chunkSize = 1024 * 1024;
   display(item, "Checking file", 0);
   for (let offset = 0; offset < file.size; offset += chunkSize) {
-    if (!token) throw new Error("Session ended.");
     const chunk = file.slice(offset, offset + chunkSize);
-    hash.update(await chunk.arrayBuffer());
+    const buffer = await chunk.arrayBuffer();
+    if (!item.file) throw new Error("Session ended.");
+    hash.update(buffer);
     const percent = Math.floor(100 * (offset + chunk.size) / file.size);
     display(item, "Checking file · " + percent + "%", percent);
   }
@@ -139,7 +150,7 @@ function putFile(item, file) {
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.responseType = "json";
     request.upload.onprogress = event => {
-      if (!event.lengthComputable || !token) return;
+      if (!event.lengthComputable || !item.file) return;
       const percent = event.total ? Math.floor(100 * event.loaded / event.total) : 100;
       display(item, percent === 100 ? "Verifying on desktop" : "Sending · " + percent + "%", percent);
     };
@@ -165,13 +176,13 @@ async function sendNext() {
   try {
     const file = item.file;
     if (!item.digest) item.digest = await hashFile(item, file);
-    if (!token) throw new Error("Session ended.");
+    if (!item.file) throw new Error("Session ended.");
     await putFile(item, file);
     item.status = "ready";
     item.file = null;
     display(item, "Verified on desktop");
   } catch (error) {
-    if (token) {
+    if (item.file) {
       item.error = error.message;
       item.status = "check";
       display(item, item.error);
@@ -184,7 +195,7 @@ async function sendNext() {
 
 async function syncOffer(item) {
   const offer = await api("/api/offers/" + encodeURIComponent(item.id), { token });
-  if (!token) return;
+  if (!item.file) return;
   item.status = offer.status;
   if (offer.status === "ready" || offer.status === "rejected") {
     item.file = null;
@@ -208,7 +219,7 @@ async function poll() {
   try {
     const session = await api("/api/session", { token });
     if (session.status === "rejected") {
-      endSession("The desktop declined pairing. Scan its current QR code to try again.");
+      endSession("The desktop declined pairing.");
       return;
     }
     if (session.status === "approved") {
@@ -226,7 +237,7 @@ async function poll() {
     }
   } catch (error) {
     if (error.status === 401) {
-      endSession("Your session has ended. Scan the current QR code on the desktop receiver.");
+      endSession("Your session has ended.");
     } else {
       connection("Reconnecting…");
       delay = 2500;
@@ -238,4 +249,10 @@ async function poll() {
 }
 
 window.addEventListener("pageshow", () => { if (token) poll(); });
-redeem();
+if (nearby) {
+  pairMessage("Request pairing with the receiver at " + location.host + ". You’ll compare a code on both devices.", "Unpaired");
+  byId("retry-pair").textContent = "Request pairing";
+  byId("retry-pair").hidden = false;
+} else {
+  requestPair();
+}

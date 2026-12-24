@@ -48,14 +48,23 @@ async function api(path, { method = "GET", body, token } = {}) {
   const headers = { "x-udb-client": "1" };
   if (token) headers.Authorization = "Bearer " + token;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, {
-    method, headers, cache: "no-store", body: JSON.stringify(body)
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new ApiError(data.detail || "Request failed (" + response.status + ").", response.status);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(path, {
+      method, headers, cache: "no-store", body: JSON.stringify(body), signal: controller.signal
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new ApiError(data.detail || "Request failed (" + response.status + ").", response.status);
+    }
+    if (response.status !== 204) return await response.json();
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("The bridge did not respond. Check your Wi-Fi and try again.");
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-  if (response.status !== 204) return response.json();
 }
 
 function row(title, subtitle, code = false) {
@@ -66,5 +75,5 @@ function row(title, subtitle, code = false) {
   const actions = node("div", "actions");
   body.append(heading, meta);
   element.append(body, actions);
-  return { element, body, meta, actions };
+  return { element, body, heading, meta, actions };
 }

@@ -1,6 +1,7 @@
 """HTTP routes for desktop controls and the paired sender."""
 
 from base64 import b64encode
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import TypeVar
@@ -9,7 +10,9 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
+from .discovery import Discovery
 from .network import connection_qr
 from .pairing import Pairing
 from .transfers import BatchOffer, Transfers
@@ -43,8 +46,19 @@ async def read_json(request: Request, model: type[Model]) -> Model:
         raise HTTPException(422, exc.errors(include_input=False, include_context=False)[0]["msg"]) from exc
 
 
-def create_app(address: str, port: int, storage: str) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+def create_app(address: str, port: int, storage: str, *, discovery: Discovery | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if discovery is None:
+            yield
+            return
+        try:
+            await run_in_threadpool(discovery.start)
+            yield
+        finally:
+            await run_in_threadpool(discovery.close)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     pairing = Pairing()
     transfers = Transfers(storage)
     lan_host = f"{address}:{port}"
@@ -64,6 +78,11 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
 
     def sender(request: Request, *, approved: bool = True):
         return pairing.authenticate(request.headers.get("authorization", ""), approved=approved)
+
+    def discovery_state() -> dict:
+        if discovery is None:
+            return {"status": "disabled", "peers": []}
+        return discovery.snapshot()
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -101,12 +120,22 @@ def create_app(address: str, port: int, storage: str) -> FastAPI:
             "qr": qr_data_url(url),
             "pairs": pairing.pending(),
             "files": [file.view() for file in transfers.files.values()],
+            "discovery": discovery_state(),
         }
 
     @app.post("/api/pair")
     async def pair(request: Request):
         invite = await read_json(request, Invite)
         token, session = pairing.redeem(invite.token)
+        return {"token": token, "code": session.key[:6]}
+
+    @app.post("/api/pair/nearby")
+    async def pair_nearby(request: Request):
+        if discovery is None or discovery_state()["status"] != "active":
+            raise HTTPException(503, "Nearby pairing is unavailable. Use the receiver’s QR code.")
+        if request.client is None or not discovery.allows_peer(request.client.host):
+            raise HTTPException(403, "Nearby pairing is only available on the receiver’s local network.")
+        token, session = pairing.request_nearby(request.client.host)
         return {"token": token, "code": session.key[:6]}
 
     @app.get("/api/session")
